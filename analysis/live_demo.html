@@ -156,7 +156,6 @@
         <option value="sg_1h">1-Hour ShareGPT (A vs B vs C1 vs C2)</option>
         <option value="az_720">720s Azure Conv (A vs B vs C1 vs C2)</option>
         <option value="sg_720">720s ShareGPT (A vs B vs C1 vs C2)</option>
-        <option value="code_720">720s Azure Code (A vs B vs C1)</option>
       </select>
       <button id="playBtn" class="primary">Play</button>
       <button id="resetBtn">Reset</button>
@@ -279,14 +278,6 @@
           { key: "c1", name: "C1 · TAP + RR",     color: "#2563eb", path: "../results/hpc/sharegpt/c_sharegpt_r1" },
           { key: "c2", name: "C2 · TAP + Central Q", color: "#059669", path: "../results/hpc/c2/c_sharegpt_r2_c2" }
         ]
-      },
-      code_720: {
-        meta: "720s · 14,395 reqs · Azure Code",
-        series: [
-          { key: "a",  name: "A · CPU HPA",       color: "#dc2626", path: "../results/hpc/azure_code/a_azure_code_r1" },
-          { key: "b",  name: "B · Queue / KEDA",  color: "#d97706", path: "../results/hpc/azure_code/b_azure_code_r1" },
-          { key: "c1", name: "C1 · TAP (h=300s)", color: "#2563eb", path: "../results/hpc/azure_code/c_azure_code_r1_h300" }
-        ]
       }
     };
 
@@ -368,6 +359,8 @@
           pt.sent = sentCount;
           pt.ok = okCount;
           pt.rps = req.filter(q => q.t >= pt.t - 5 && q.t <= pt.t).length / 5;
+          const winOk = req.filter(q => q.ok === 1 && q.t >= pt.t - 30 && q.t <= pt.t).map(q => q.ttft_s).sort((a, b) => a - b);
+          pt.p95_ttft = winOk.length ? winOk[Math.min(winOk.length - 1, Math.floor(0.95 * winOk.length))] : 0;
 
           if (i > 0) {
             const prev = ts[i - 1];
