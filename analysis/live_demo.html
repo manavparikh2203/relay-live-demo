@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Relay — Trace Replay &amp; Autoscaling Inspector</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --border: #e2e8f0;
+      --ink: #0f172a;
+      --muted: #64748b;
+      --c-a: #dc2626;
+      --c-b: #d97706;
+      --c-c1: #2563eb;
+      --c-c2: #059669;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
+
+    /* Top Bar */
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand h1 { font-size: 15px; font-weight: 700; letter-spacing: -0.2px; }
+    .brand p { font-size: 12px; color: var(--muted); }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    select, button {
+      background: var(--surface);
+      color: var(--ink);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    select:hover, button:hover { border-color: #94a3b8; }
+    button.primary {
+      background: var(--ink);
+      color: #fff;
+      border-color: var(--ink);
+      font-weight: 600;
+    }
+    button.primary:hover { background: #1e293b; }
+
+    .container { max-width: 1380px; margin: 0 auto; padding: 18px 24px 36px; }
+
+    /* Timeline Bar */
+    .timeline {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .timeline input[type="range"] { flex: 1; accent-color: #2563eb; cursor: pointer; }
+    .time-readout { font-size: 12px; font-weight: 600; min-width: 105px; }
+
+    /* Card */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 16px;
+      overflow: hidden;
+    }
+    .card-head {
+      padding: 10px 16px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+      font-size: 12px;
+    }
+
+    /* Comparison Table */
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th {
+      text-align: left;
+      padding: 9px 14px;
+      color: var(--muted);
+      font-weight: 600;
+      border-bottom: 1px solid var(--border);
+      background: #fafbfc;
+    }
+    td { padding: 9px 14px; border-bottom: 1px solid var(--border); }
+    tr:last-child td { border-bottom: none; }
+    .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 8px; vertical-align: middle; }
+    .bar-bg { width: 90px; height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 6px; }
+    .bar-fill { height: 100%; }
+
+    /* 2x2 Charts */
+    .charts {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 960px) { .charts { grid-template-columns: 1fr; } }
+    .chart-body { padding: 12px 14px; }
+    canvas.chart { width: 100%; height: 220px; display: block; cursor: crosshair; }
+    .legend { display: flex; gap: 14px; font-size: 11px; color: var(--muted); font-weight: 500; }
+    .legend span { display: inline-flex; align-items: center; gap: 5px; }
+
+    /* Events */
+    .events {
+      max-height: 180px;
+      overflow-y: auto;
+      padding: 10px 16px;
+      font-size: 12px;
+    }
+    .ev-row {
+      display: grid;
+      grid-template-columns: 64px 165px 1fr;
+      gap: 10px;
+      padding: 4px 0;
+      border-bottom: 1px solid var(--surface-2);
+    }
+    .status-note { font-size: 11px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>Relay · Autoscaling &amp; Request Routing Replay</h1>
+      <p>NYU HPC Burst (NVIDIA A100 · Qwen2.5-7B-Instruct · vLLM)</p>
+    </div>
+    <div class="controls">
+      <select id="studySelect">
+        <option value="az_1h">1-Hour Azure Conv (A vs B vs C1 vs C2)</option>
+        <option value="sg_1h">1-Hour ShareGPT (A vs B vs C1 vs C2)</option>
+        <option value="az_720">720s Azure Conv (A vs B vs C1 vs C2)</option>
+        <option value="sg_720">720s ShareGPT (A vs B vs C1 vs C2)</option>
+        <option value="code_720">720s Azure Code (A vs B vs C1)</option>
+      </select>
+      <button id="playBtn" class="primary">Play</button>
+      <button id="resetBtn">Reset</button>
+      <select id="speedSelect">
+        <option value="1">1x</option>
+        <option value="5" selected>5x</option>
+        <option value="15">15x</option>
+        <option value="30">30x</option>
+        <option value="60">60x</option>
+      </select>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="timeline">
+      <span class="time-readout mono" id="timeLabel">00:00 / 00:00</span>
+      <input type="range" id="scrubber" min="0" max="100" value="0" />
+      <span class="status-note">Hover any chart to inspect exact timestamp values</span>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span>Live Cluster &amp; Completion Comparison</span>
+        <span class="status-note" id="studyMeta">Loading...</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Strategy</th>
+            <th>GPUs (Ready / Alloc)</th>
+            <th>Live RPS (5s)</th>
+            <th>Waiting Queue</th>
+            <th>Running</th>
+            <th>p95 TTFT</th>
+            <th>Completed (so far)</th>
+            <th>GPU-Hours</th>
+          </tr>
+        </thead>
+        <tbody id="compBody"></tbody>
+      </table>
+    </div>
+
+    <section class="charts">
+      <div class="card">
+        <div class="card-head">
+          <span>Ready Replicas (A100 GPUs)</span>
+          <div class="legend" id="leg1"></div>
+        </div>
+        <div class="chart-body"><canvas class="chart" id="chartReplicas"></canvas></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span>vLLM Waiting Queue Depth</span>
+          <div class="legend" id="leg2"></div>
+        </div>
+        <div class="chart-body"><canvas class="chart" id="chartQueue"></canvas></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span>Incoming Request Rate (req/s)</span>
+          <div class="legend" id="leg3"></div>
+        </div>
+        <div class="chart-body"><canvas class="chart" id="chartRps"></canvas></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span>p95 Time-To-First-Token (seconds)</span>
+          <div class="legend" id="leg4"></div>
+        </div>
+        <div class="chart-body"><canvas class="chart" id="chartTtft"></canvas></div>
+      </div>
+    </section>
+
+    <div class="card">
+      <div class="card-head">
+        <span>Autoscaling &amp; Replica Lifecycle Events</span>
+        <span class="status-note" id="evCount">0 events</span>
+      </div>
+      <div class="events mono" id="evList"></div>
+    </div>
+  </main>
+
+  <script>
+    const STUDIES = {
+      az_1h: {
+        meta: "3600s · 71,813 reqs · MAX_REPLICAS=10 · COLD_START=300s · SCALE_DOWN=400s",
+        series: [
+          { key: "a",  name: "A · CPU HPA",       color: "#dc2626", path: "../results/hpc/hour/a_azure_conv_1h_r1" },
+          { key: "b",  name: "B · Queue / KEDA",  color: "#d97706", path: "../results/hpc/hour/b_azure_conv_1h_r1" },
+          { key: "c1", name: "C1 · TAP + RR",     color: "#2563eb", path: "../results/hpc/hour/c_azure_conv_1h_r1_c1" },
+          { key: "c2", name: "C2 · TAP + Central Q", color: "#059669", path: "../results/hpc/hour/c_azure_conv_1h_r1_c2" }
+        ]
+      },
+      sg_1h: {
+        meta: "3600s · 121,844 reqs · MAX_REPLICAS=10 · COLD_START=300s · SCALE_DOWN=120s",
+        series: [
+          { key: "a",  name: "A · CPU HPA",       color: "#dc2626", path: "../results/hpc/hour/a_sharegpt_1h_r1" },
+          { key: "b",  name: "B · Queue / KEDA",  color: "#d97706", path: "../results/hpc/hour/b_sharegpt_1h_r1" },
+          { key: "c1", name: "C1 · TAP + RR",     color: "#2563eb", path: "../results/hpc/hour/c_sharegpt_1h_r1_c1" },
+          { key: "c2", name: "C2 · TAP + Central Q", color: "#059669", path: "../results/hpc/hour/c_sharegpt_1h_r1_c2" }
+        ]
+      },
+      az_720: {
+        meta: "720s · 14,442 reqs · MAX_REPLICAS=3 · COLD_START=60s · Cancel=0",
+        series: [
+          { key: "a",  name: "A · CPU HPA",       color: "#dc2626", path: "../results/hpc/azure/a_azure_conv_r1" },
+          { key: "b",  name: "B · Queue / KEDA",  color: "#d97706", path: "../results/hpc/azure/b_azure_conv_r1" },
+          { key: "c1", name: "C1 · TAP + RR",     color: "#2563eb", path: "../results/hpc/azure/c_azure_conv_r1" },
+          { key: "c2", name: "C2 · TAP + Central Q", color: "#059669", path: "../results/hpc/c2/c_azure_conv_r1_c2" }
+        ]
+      },
+      sg_720: {
+        meta: "720s · 24,441 reqs · MAX_REPLICAS=3 · COLD_START=60s · Cancel=0",
+        series: [
+          { key: "a",  name: "A · CPU HPA",       color: "#dc2626", path: "../results/hpc/sharegpt/a_sharegpt_r1" },
+          { key: "b",  name: "B · Queue / KEDA",  color: "#d97706", path: "../results/hpc/sharegpt/b_sharegpt_r1" },
+          { key: "c1", name: "C1 · TAP + RR",     color: "#2563eb", path: "../results/hpc/sharegpt/c_sharegpt_r1" },
+          { key: "c2", name: "C2 · TAP + Central Q", color: "#059669", path: "../results/hpc/c2/c_sharegpt_r2_c2" }
+        ]
+      },
+      code_720: {
+        meta: "720s · 14,395 reqs · Azure Code",
+        series: [
+          { key: "a",  name: "A · CPU HPA",       color: "#dc2626", path: "../results/hpc/azure_code/a_azure_code_r1" },
+          { key: "b",  name: "B · Queue / KEDA",  color: "#d97706", path: "../results/hpc/azure_code/b_azure_code_r1" },
+          { key: "c1", name: "C1 · TAP (h=300s)", color: "#2563eb", path: "../results/hpc/azure_code/c_azure_code_r1_h300" }
+        ]
+      }
+    };
+
+    let activeSeries = [];
+    let runs = {};
+    let events = [];
+    let duration = 0;
+    let currentTime = 0;
+    let hoverTime = null;
+    let playing = false;
+    let lastTs = null;
+
+    const studySelect = document.getElementById("studySelect");
+    const playBtn = document.getElementById("playBtn");
+    const resetBtn = document.getElementById("resetBtn");
+    const speedSelect = document.getElementById("speedSelect");
+    const scrubber = document.getElementById("scrubber");
+
+    function fmtTime(sec) {
+      const m = Math.floor(sec / 60);
+      const s = Math.floor(sec % 60);
+      return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
+
+    function parseCSV(text) {
+      const lines = text.trim().split(/\r?\n/).filter(l => l.trim().length > 0);
+      const headers = lines[0].split(",").map(h => h.trim());
+      return lines.slice(1).map(line => {
+        const vals = line.split(",");
+        const obj = {};
+        headers.forEach((h, i) => obj[h] = parseFloat(vals[i]));
+        return obj;
+      }).filter(obj => Number.isFinite(obj[headers[0]]));
+    }
+
+    function findLastIdx(arr, t) {
+      for (let i = arr.length - 1; i >= 0; i--) {
+        if (arr[i].t <= t) return i;
+      }
+      return 0;
+    }
+
+    async function loadStudy(studyKey) {
+      playing = false;
+      playBtn.textContent = "Play";
+      const cfg = STUDIES[studyKey];
+      activeSeries = cfg.series;
+      document.getElementById("studyMeta").textContent = cfg.meta;
+      runs = {};
+      events = [];
+
+      const legHtml = activeSeries.map(s => `<span><i class="swatch" style="background:${s.color};margin-right:0"></i>${s.key.toUpperCase()}</span>`).join("");
+      ["leg1", "leg2", "leg3", "leg4"].forEach(id => document.getElementById(id).innerHTML = legHtml);
+
+      await Promise.all(activeSeries.map(async s => {
+        const [tsRes, reqRes] = await Promise.all([
+          fetch(`${s.path}/timeseries.csv`),
+          fetch(`${s.path}/requests.csv`)
+        ]);
+        const tsRaw = parseCSV(await tsRes.text());
+        const reqRaw = parseCSV(await reqRes.text());
+        const t0 = tsRaw[0].time;
+        const ts = tsRaw.map(r => ({ ...r, t: r.time - t0 }));
+        const req = reqRaw.map(r => ({ ...r, t: r.start - t0 })).filter(r => r.t >= 0);
+
+        // Precompute bucketed RPS, cumulative completed, and cumulative GPU-hours
+        let gpuSec = 0;
+        let reqIdx = 0;
+        let sentCount = 0;
+        let okCount = 0;
+        ts.forEach((pt, i) => {
+          if (i > 0) gpuSec += (pt.t - ts[i - 1].t) * ts[i - 1].gpu_nodes;
+          pt.gpu_h = gpuSec / 3600;
+          while (reqIdx < req.length && req[reqIdx].t <= pt.t) {
+            sentCount++;
+            if (req[reqIdx].ok === 1) okCount++;
+            reqIdx++;
+          }
+          pt.sent = sentCount;
+          pt.ok = okCount;
+          pt.rps = req.filter(q => q.t >= pt.t - 5 && q.t <= pt.t).length / 5;
+
+          if (i > 0) {
+            const prev = ts[i - 1];
+            if (pt.gpu_nodes > prev.gpu_nodes) {
+              events.push({ t: pt.t, strat: s.name, color: s.color, msg: `Scale up -> ${pt.gpu_nodes} GPUs allocated` });
+            } else if (pt.gpu_nodes < prev.gpu_nodes) {
+              events.push({ t: pt.t, strat: s.name, color: s.color, msg: `Scale down -> ${pt.gpu_nodes} GPUs` });
+            }
+            if (pt.replicas_ready > prev.replicas_ready) {
+              events.push({ t: pt.t, strat: s.name, color: s.color, msg: `Replica #${pt.replicas_ready} ready` });
+            }
+          }
+        });
+        runs[s.key] = { ts, total: req.length, dur: ts[ts.length - 1].t };
+      }));
+
+      events.sort((a, b) => a.t - b.t);
+      duration = Math.max(...Object.values(runs).map(r => r.dur));
+      currentTime = 0;
+      hoverTime = null;
+      scrubber.max = Math.ceil(duration);
+      scrubber.value = 0;
+      renderAll();
+    }
+
+    function drawChart(canvasId, field, maxYOverride = null) {
+      const canvas = document.getElementById(canvasId);
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width = canvas.clientWidth * 2;
+      const h = canvas.height = canvas.clientHeight * 2;
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 64, padR = 18, padT = 16, padB = 34;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+      const maxY = maxYOverride || Math.max(1, ...activeSeries.flatMap(s => runs[s.key].ts.map(d => d[field])));
+
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.fillStyle = "#64748b";
+      ctx.font = "20px ui-monospace, monospace";
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const y = padT + (plotH * i) / 4;
+        ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+        const val = maxY * (1 - i / 4);
+        ctx.fillText(maxY >= 10 ? Math.round(val) : val.toFixed(1), 6, y + 6);
+      }
+      for (let i = 0; i <= 4; i++) {
+        const x = padL + (plotW * i) / 4;
+        ctx.fillText(fmtTime((duration * i) / 4), Math.min(w - 64, x - 20), h - 8);
+      }
+
+      activeSeries.forEach(s => {
+        const all = runs[s.key].ts;
+        ctx.strokeStyle = s.color + "30";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        all.forEach((d, idx) => {
+          const x = padL + (d.t / duration) * plotW;
+          const y = padT + plotH - (Math.min(d[field], maxY) / maxY) * plotH;
+          if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+
+        const vis = all.filter(d => d.t <= currentTime);
+        if (vis.length >= 2) {
+          ctx.strokeStyle = s.color;
+          ctx.lineWidth = 3.5;
+          ctx.beginPath();
+          vis.forEach((d, idx) => {
+            const x = padL + (d.t / duration) * plotW;
+            const y = padT + plotH - (Math.min(d[field], maxY) / maxY) * plotH;
+            if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+        }
+      });
+
+      const px = padL + (currentTime / duration) * plotW;
+      ctx.strokeStyle = "#0f172a";
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(px, padT); ctx.lineTo(px, padT + plotH); ctx.stroke();
+
+      if (hoverTime !== null) {
+        const hx = padL + (hoverTime / duration) * plotW;
+        ctx.strokeStyle = "#64748b";
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, padT + plotH); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    function renderAll() {
+      const t = hoverTime !== null ? hoverTime : currentTime;
+      document.getElementById("timeLabel").textContent = `${fmtTime(t)} / ${fmtTime(duration)}`;
+      scrubber.value = Math.floor(currentTime);
+
+      document.getElementById("compBody").innerHTML = activeSeries.map(s => {
+        const r = runs[s.key];
+        if (!r) return "";
+        const snap = r.ts[findLastIdx(r.ts, t)] || r.ts[0];
+        const okPct = snap.sent ? (100 * snap.ok / snap.sent).toFixed(1) : "100.0";
+        const cold = Math.max(0, snap.gpu_nodes - snap.replicas_ready);
+        return `<tr>
+          <td><span class="swatch" style="background:${s.color}"></span><b>${s.name}</b></td>
+          <td class="mono">${snap.replicas_ready} / ${snap.gpu_nodes}${cold ? ` <span style="color:#d97706">(${cold} cold)</span>` : ""}</td>
+          <td class="mono">${snap.rps.toFixed(1)}/s</td>
+          <td class="mono">${Math.round(snap.waiting)}</td>
+          <td class="mono">${Math.round(snap.running)}</td>
+          <td class="mono">${snap.p95_ttft.toFixed(2)}s</td>
+          <td class="mono">
+            <div class="bar-bg"><div class="bar-fill" style="width:${okPct}%;background:${s.color}"></div></div>
+            ${okPct}% (${snap.ok}/${snap.sent})
+          </td>
+          <td class="mono">${snap.gpu_h.toFixed(2)}</td>
+        </tr>`;
+      }).join("");
+
+      const maxRep = Math.max(3, ...activeSeries.flatMap(s => runs[s.key].ts.map(d => d.gpu_nodes)));
+      drawChart("chartReplicas", "replicas_ready", maxRep);
+      drawChart("chartQueue", "waiting");
+      drawChart("chartRps", "rps");
+      drawChart("chartTtft", "p95_ttft");
+
+      const visEv = events.filter(e => e.t <= t).slice(-25).reverse();
+      document.getElementById("evCount").textContent = `${visEv.length} events`;
+      document.getElementById("evList").innerHTML = visEv.map(e => `
+        <div class="ev-row">
+          <span style="color:var(--muted)">${fmtTime(e.t)}</span>
+          <span style="color:${e.color};font-weight:600;">${e.strat}</span>
+          <span>${e.msg}</span>
+        </div>
+      `).join("") || `<span style="color:var(--muted)">No scaling events yet at ${fmtTime(t)}.</span>`;
+    }
+
+    document.querySelectorAll("canvas.chart").forEach(canvas => {
+      canvas.addEventListener("mousemove", e => {
+        const rect = canvas.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (e.clientX - rect.left - 32) / (rect.width - 41)));
+        hoverTime = frac * duration;
+        renderAll();
+      });
+      canvas.addEventListener("mouseleave", () => { hoverTime = null; renderAll(); });
+    });
+
+    function tick(ts) {
+      if (!playing) return;
+      const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0.016;
+      lastTs = ts;
+      currentTime = Math.min(duration, currentTime + dt * parseFloat(speedSelect.value));
+      renderAll();
+      if (currentTime >= duration) {
+        playing = false;
+        playBtn.textContent = "Play";
+      } else {
+        requestAnimationFrame(tick);
+      }
+    }
+
+    playBtn.onclick = () => {
+      playing = !playing;
+      playBtn.textContent = playing ? "Pause" : "Play";
+      lastTs = null;
+      if (playing) requestAnimationFrame(tick);
+    };
+    resetBtn.onclick = () => { currentTime = 0; hoverTime = null; renderAll(); };
+    scrubber.oninput = e => { currentTime = parseFloat(e.target.value); renderAll(); };
+    studySelect.onchange = () => loadStudy(studySelect.value);
+
+    loadStudy(studySelect.value);
+  </script>
+</body>
+</html>
