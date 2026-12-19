@@ -253,12 +253,12 @@
         ]
       },
       sg_1h: {
-        meta: "3600s · 121,844 reqs · MAX_REPLICAS=10 · COLD_START=300s · SCALE_DOWN=120s",
+        meta: "3600s · 121,844 reqs · MAX_REPLICAS=10 · COLD_START=300s · SCALE_DOWN=400s",
         series: [
           { key: "a",  name: "A · CPU HPA",       color: "#dc2626", path: "../results/hpc/hour/a_sharegpt_1h_r1" },
-          { key: "b",  name: "B · Queue / KEDA",  color: "#d97706", path: "../results/hpc/hour/b_sharegpt_1h_r1" },
-          { key: "c1", name: "C1 · TAP + RR",     color: "#2563eb", path: "../results/hpc/hour/c_sharegpt_1h_r1_c1" },
-          { key: "c2", name: "C2 · TAP + Central Q", color: "#059669", path: "../results/hpc/hour/c_sharegpt_1h_r1_c2" }
+          { key: "b",  name: "B · Queue / KEDA",  color: "#d97706", path: "../results/hpc/hour_sdw400/b_sharegpt_1h_r1" },
+          { key: "c1", name: "C1 · TAP + RR",     color: "#2563eb", path: "../results/hpc/hour_sdw400/c_sharegpt_1h_r1_c1" },
+          { key: "c2", name: "C2 · TAP + Central Q", color: "#059669", path: "../results/hpc/hour_sdw400/c_sharegpt_1h_r1_c2" }
         ]
       },
       az_720: {
